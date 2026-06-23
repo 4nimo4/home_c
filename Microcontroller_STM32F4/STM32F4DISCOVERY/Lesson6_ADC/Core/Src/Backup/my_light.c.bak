@@ -1,0 +1,119 @@
+/*
+ * my_light.c
+ *
+ *  Created on: Jun 15, 2026
+ *      Author: mikhail
+ */
+#include "my_light.h"
+#include "adc.h"       // extern ADC_HandleTypeDef hadc1
+#include "my_uart.h"
+#include "main.h"      // для LD4_GPIO_Port / LD4_Pin
+
+#include <stdio.h>
+
+extern ADC_HandleTypeDef hadc1;
+
+// Гистерезис в «сырых» отсчётах АЦП (0..4095)
+#define LIGHT_HYSTERESIS        50U
+// Период вывода в плоттер (мс)
+#define LIGHT_PLOT_PERIOD_MS    50U
+
+static uint8_t  s_led_state = 0;
+static uint32_t s_last_plot_ms = 0;
+
+static uint8_t  read_adc_pair(uint16_t *ldr_raw, uint16_t *thr_raw);
+static void     update_led(uint16_t ldr, uint16_t thr);
+static void     send_plot_line(uint16_t ldr, uint16_t thr, uint8_t led);
+
+void Light_Init(void)
+{
+    s_led_state     = 0;
+    s_last_plot_ms  = 0;
+
+    // гасим светодиод (LD4 — зелёный)
+    HAL_GPIO_WritePin(LD4_GPIO_Port, LD4_Pin, GPIO_PIN_RESET);
+}
+
+void Light_Task(void)
+{
+    uint16_t ldr, thr;
+
+    if (!read_adc_pair(&ldr, &thr))
+        return;
+
+    update_led(ldr, thr);
+
+    uint32_t now = HAL_GetTick();
+    if ((now - s_last_plot_ms) >= LIGHT_PLOT_PERIOD_MS)
+    {
+        s_last_plot_ms = now;
+        send_plot_line(ldr, thr, s_led_state);
+    }
+}
+
+// Читаем два значения: Rank1 (LDR), Rank2 (POT)
+static uint8_t read_adc_pair(uint16_t *ldr_raw, uint16_t *thr_raw)
+{
+    if (!ldr_raw || !thr_raw) return 0;
+
+    if (HAL_ADC_Start(&hadc1) != HAL_OK)
+        return 0;
+
+    // 1‑е преобразование (канал 1 — LDR)
+    if (HAL_ADC_PollForConversion(&hadc1, 2) != HAL_OK)
+        return 0;
+    *ldr_raw = (uint16_t)HAL_ADC_GetValue(&hadc1);
+
+    // 2‑е преобразование (канал 3 — POT)
+    if (HAL_ADC_PollForConversion(&hadc1, 2) != HAL_OK)
+        return 0;
+    *thr_raw = (uint16_t)HAL_ADC_GetValue(&hadc1);
+
+    HAL_ADC_Stop(&hadc1);
+    return 1;
+}
+
+/*
+ * Логика:
+ *  - темно → LDR сопротивление ↑ → напряжение на PA1 ↑ → ldr_raw БОЛЬШЕ
+ *  - порог thr_raw задаёт «границу» (ползунок POT).
+ *
+ * Вводим гистерезис:
+ *  - включаем свет, если ldr > thr + HYST
+ *  - выключаем, если ldr < thr - HYST
+ */
+static void update_led(uint16_t ldr, uint16_t thr)
+{
+    uint16_t thr_on  = (thr > LIGHT_HYSTERESIS) ? (thr - LIGHT_HYSTERESIS) : 0;
+    uint16_t thr_off = (thr + LIGHT_HYSTERESIS < 4095) ? (thr + LIGHT_HYSTERESIS) : 4095;
+
+    if (!s_led_state)
+    {
+        // LED OFF → условие включения (темно)
+        if (ldr > thr_off)
+        {
+            s_led_state = 1;
+            HAL_GPIO_WritePin(LD4_GPIO_Port, LD4_Pin, GPIO_PIN_SET);
+        }
+    }
+    else
+    {
+        // LED ON → условие выключения (стало заметно светлее)
+        if (ldr < thr_on)
+        {
+            s_led_state = 0;
+            HAL_GPIO_WritePin(LD4_GPIO_Port, LD4_Pin, GPIO_PIN_RESET);
+        }
+    }
+}
+
+// Строка для Arduino Plotter: "ldr thr led\n"
+static void send_plot_line(uint16_t ldr, uint16_t thr, uint8_t led)
+{
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%u %u %u\n",
+                     (unsigned)ldr, (unsigned)thr, (unsigned)led);
+    if (n > 0)
+        MyUART_SendString(buf);
+}
+

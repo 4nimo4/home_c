@@ -1,0 +1,200 @@
+#include "my_file_USART.h"
+#include "string.h"
+#include "stdlib.h"
+#include "stdio.h"
+
+extern UART_HandleTypeDef huart2;   // Дескриптор UART2 объявлен в main.c, здесь просто говорим, что он существует
+
+// ================= ВНУТРЕННИЕ ПЕРЕМЕННЫЕ (статические) =================
+
+// Период мигания светодиода LD3 в режиме blink, мс.
+// По умолчанию 500 мс (два раза в секунду).
+static uint32_t blink_period_ms = 500;
+
+// Флаг, включен ли режим мигания.
+// 0  - светодиод управляется только командами on/off/toggle (статический режим)
+// 1  - светодиод мигает сам по себе с периодом blink_period_ms
+static uint8_t  blink_enabled   = 0;
+
+// Время (в миллисекундах) последнего переключения LD3 в режиме blink.
+// Нужен для сравнения с HAL_GetTick() в задаче мигания.
+static uint32_t blink_ts        = 0;
+
+// Логическое состояние LD3, чтобы всегда знать, что на нём сейчас:
+// 0 - OFF (светодиод погашен)
+// 1 - ON  (горит)
+static uint8_t  led3_state      = 0;
+
+// Время последней отправки служебного сообщения по UART (HAL_GetTick()).
+// Нужен, чтобы раз в секунду слать "тик" в терминал.
+static uint32_t usart_ts        = 0;
+
+
+// ================= ВНУТРЕННИЕ ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =================
+
+// Отправка C-строки по UART2.
+// Здесь не заморачиваясь с DMA, отправлем в блокирующем режиме.
+static void usart_send_str(const char *s)
+{
+    HAL_UART_Transmit(&huart2, (uint8_t*)s, strlen(s), 100);
+}
+
+// Локальная задача мигания LD3 в режиме blink.
+// Вызывается из USART_Task()
+static void USART_BlinkTask(void)
+{
+    // Проверем  два условия:
+    // 1) blink_enabled == 1 → режим мигания включён
+    // 2) с момента последнего переключения прошло не меньше blink_period_ms
+    if (blink_enabled && (HAL_GetTick() - blink_ts >= blink_period_ms))
+    {
+        // Запоминем момент времени, когда мы переключили светодиод
+        blink_ts = HAL_GetTick();
+
+        // Переключаем состояние LD3 (если горел — гасим, если был погашен — зажигаем)
+        HAL_GPIO_TogglePin(LD3_GPIO_Port, LD3_Pin);
+
+        // Обновляем логическую переменную состояния,
+        // чтобы команды status/и т.п. знали, что сейчас на LD3
+        led3_state = !led3_state;
+    }
+}
+
+
+// ================= ОБРАБОТЧИК ПРИНЯТЫХ КОМАНД =================
+
+// Сюда приходит уже подготовленная строка-команда (без \r\n, с нулём в конце).
+// Функция ничего не знает про прерывания: её просто вызывает колбэк UART’а.
+void USART_CommandHandler(uint8_t *buf, uint16_t size)
+{
+    (void)size;  // пока размер мне не нужен, работаем как с обычной C-строкой
+
+    const char *cmd = (char*)buf;   // удобнее работать как с const char*
+    char reply[256] = {0};                // буфер для ответа (OK/ERROR/help/status)
+
+    // Для наглядности: каждый принятый ПАКЕТ (строка до \r\n) — мигаю LD4.
+    // Это помогает глазами видеть, что приём реально работает.
+    HAL_GPIO_TogglePin(LD4_GPIO_Port, LD4_Pin);
+
+    // === Разбор команд ===
+
+    // Команда "on" — включить LD3 и отключить режим blink
+    if (strcmp(cmd, "on") == 0)
+    {
+        blink_enabled = 0;   // режим мигания больше не нужен, управляем вручную
+        HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin, GPIO_PIN_SET);
+        led3_state = 1;      // запоминаем: светодиод сейчас включен
+        strcpy(reply, "OK\r\n");
+    }
+    // Команда "off" — выключить LD3 и отключить blink
+    else if (strcmp(cmd, "off") == 0)
+    {
+        blink_enabled = 0;
+        HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin, GPIO_PIN_RESET);
+        led3_state = 0;      // светодиод погашен
+        strcpy(reply, "OK\r\n");
+    }
+    // Команда "blink" — включить мигание LD3 с текущим периодом
+    else if (strcmp(cmd, "blink") == 0)
+    {
+        blink_enabled = 1;   // включаем режим мигания
+        // само мигание будет происходить в USART_BlinkTask()
+        strcpy(reply, "OK\r\n");
+    }
+    // Команда "speed=N" — задать период мигания в миллисекундах
+    else if (strncmp(cmd, "speed=", 6) == 0)
+    {
+        // Берем число после "speed="
+        int val = atoi(cmd + 6);
+
+        // Ограничиваем разумным диапазоном 50..5000 мс,
+        // чтобы случайно не поставить 0 или огромный период.
+        if (val >= 50 && val <= 5000)
+        {
+            blink_period_ms = (uint32_t)val;
+            strcpy(reply, "OK\r\n");
+        }
+        else
+        {
+            // Число вне диапазона — считаем это ошибкой параметров
+            strcpy(reply, "ERROR\r\n");
+        }
+    }
+    // Команда "toggle" — просто переворачивает состояние LD3 и отключает blink
+    else if (strcmp(cmd, "toggle") == 0)
+    {
+        blink_enabled = 0;   // ручное управление, мигание больше не нужно
+        HAL_GPIO_TogglePin(LD3_GPIO_Port, LD3_Pin);
+        led3_state = !led3_state;   // меняем логическое состояние
+        strcpy(reply, "OK\r\n");
+    }
+    // Команда "help" — печатаем список всех доступных команд
+    else if (strcmp(cmd, "help") == 0)
+    {
+        // Многострочный текст: каждую строку заканчиваем \r\n,
+        // чтобы в терминале красиво отображалось.
+        strcpy(reply,
+               "Commands:\r\n"
+               "  on        - LED3 ON\r\n"
+               "  off       - LED3 OFF\r\n"
+               "  toggle    - LED3 toggle\r\n"
+               "  blink     - LED3 blink\r\n"
+               "  speed=N   - blink period ms (50..5000)\r\n"
+               "  status    - show current state\r\n"
+               "  help      - this help\r\n");
+    }
+    // Команда "status" — вывод текущего состояния светодиода и режима
+    else if (strcmp(cmd, "status") == 0)
+    {
+        // Формируем строку вида:
+        // LED3=ON, mode=blink, period=500 ms
+        sprintf(reply,
+                "LED3=%s, mode=%s, period=%lu ms\r\n",
+                led3_state ? "ON" : "OFF",
+                blink_enabled ? "blink" : "static",
+                (unsigned long)blink_period_ms);
+    }
+    // Пустая строка (например, пользователь просто нажал Enter) — ничего не отвечаем
+    else if (cmd[0] == '\0')
+    {
+        reply[0] = '\0';     // первый символ = 0 → считаем, что ответа нет
+    }
+    // Любая неизвестная команда — считается ошибкой
+    else
+    {
+        strcpy(reply, "ERROR\r\n");
+    }
+
+    // Если в reply что-то записали (не пустая строка) — отправляем ответ в терминал
+    if (reply[0] != '\0')
+    {
+        usart_send_str(reply);
+    }
+}
+
+
+// ================= ГЛАВНАЯ ЗАДАЧА USART =================
+//
+// Вызываем её из main() в каждом проходе while(1).
+// Здесь две задачи:
+//   1) Раз в 1 секунду отправить текущее значение HAL_GetTick() (просто как пример).
+//   2) Обновить состояние мигающего светодиода LD3 в режиме blink.
+//
+void USART_Task(void)
+{
+    // --- 1. Периодическая отправка счётчика времени ---
+    if (HAL_GetTick() - usart_ts >= 1000)  // прошло ≥ 1000 мс с последней отправки?
+    {
+        usart_ts = HAL_GetTick();          // запоминаем текущее время
+
+        char buf[32];
+        // Пишем в буфер текущее значение "тика" и переводим строку
+        sprintf(buf, "%lu\r\n", HAL_GetTick());
+
+        // Отправляем строку в терминал
+        usart_send_str(buf);
+    }
+
+    // --- 2. Мигание LD3 в режиме blink ---
+    USART_BlinkTask();
+}

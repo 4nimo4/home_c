@@ -1,0 +1,18 @@
+/*
+ *  my_uart.h
+ *
+ *  Created on: Jun 15, 2026
+ *      Author: mikhail
+ *       Простой интерфейс вывода строк через USART2 (FTDI).
+ */
+
+#ifndef INC_MY_UART_H_
+#define INC_MY_UART_H_
+
+#include <stdint.h>
+
+void MyUART_Init(void);
+void MyUART_SendString(const char *s);
+void MyUART_SendLine(const char *s);
+
+#endif /* INC_MY_UART_H_ */

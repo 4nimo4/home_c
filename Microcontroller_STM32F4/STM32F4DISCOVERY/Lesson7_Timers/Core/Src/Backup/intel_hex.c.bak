@@ -1,0 +1,133 @@
+/*
+ * intel_hex.c
+ *
+ *  Created on: Jun 11, 2026
+ *      Author: mikhail
+ */
+
+#include "intel_hex.h"
+#include "usbd_cdc_if.h"
+#include <stdio.h>
+#include <string.h>
+
+// один общий буфер: ВСЕ строки + CRLF
+// 3 строки * ~40 символов с запасом
+static char hex_out_buf[512];
+
+static uint8_t intel_hex_checksum(const uint8_t *record, uint8_t len)
+{
+    uint8_t sum = 0;
+    for (uint8_t i = 0; i < len; i++)
+        sum += record[i];
+    return (uint8_t)(-sum);
+}
+
+void IntelHex_SendMemory(uint32_t start_addr, uint32_t size_bytes)
+{
+    if (size_bytes == 0)
+        return;
+
+    const uint8_t rec_len = 16;
+    uint32_t addr = start_addr;
+    uint32_t end  = start_addr + size_bytes;
+
+    char *p = hex_out_buf;
+    size_t left = sizeof(hex_out_buf);
+
+    // ---------- 1) Extended linear address record (type 04) ----------
+    uint16_t high = (uint16_t)(start_addr >> 16);
+    {
+        uint8_t rec[6];
+        uint8_t idx = 0;
+
+        uint8_t  byte_count = 2;
+        uint16_t addr_field = 0x0000;
+        uint8_t  type       = 0x04;
+
+        rec[idx++] = byte_count;
+        rec[idx++] = (uint8_t)(addr_field >> 8);
+        rec[idx++] = (uint8_t)(addr_field & 0xFF);
+        rec[idx++] = type;
+        rec[idx++] = (uint8_t)(high >> 8);
+        rec[idx++] = (uint8_t)(high & 0xFF);
+
+        uint8_t csum = intel_hex_checksum(rec, idx);
+
+        int n = snprintf(p, left,
+                         ":%02X%04X%02X%02X%02X%02X\r\n",
+                         byte_count,
+                         addr_field,
+                         type,
+                         (uint8_t)(high >> 8),
+                         (uint8_t)(high & 0xFF),
+                         csum);
+        if (n < 0 || (size_t)n >= left) return;
+        p    += n;
+        left -= (size_t)n;
+    }
+
+    // ---------- 2) Data records (type 00) ----------
+    while (addr < end && left > 80)   // 80 – грубый запас на строку
+    {
+        uint8_t line_len = rec_len;
+        if (addr + line_len > end)
+            line_len = (uint8_t)(end - addr);
+
+        uint16_t ofs = (uint16_t)(addr & 0xFFFF);
+
+        uint8_t rec[1 + 2 + 1 + 16];
+        uint8_t idx = 0;
+
+        rec[idx++] = line_len;
+        rec[idx++] = (uint8_t)(ofs >> 8);
+        rec[idx++] = (uint8_t)(ofs & 0xFF);
+        rec[idx++] = 0x00; // type 00
+
+        uint8_t *mp = (uint8_t*)addr;
+        for (uint8_t i = 0; i < line_len; i++)
+            rec[idx++] = mp[i];
+
+        uint8_t csum = intel_hex_checksum(rec, idx);
+
+        int n = snprintf(p, left, ":%02X%04X%02X", rec[0], ofs, 0x00);
+        if (n < 0 || (size_t)n >= left) return;
+        p    += n;
+        left -= (size_t)n;
+
+        for (uint8_t i = 0; i < line_len && left > 4; i++)
+        {
+            n = snprintf(p, left, "%02X", rec[4 + i]);
+            if (n < 0 || (size_t)n >= left) return;
+            p    += n;
+            left -= (size_t)n;
+        }
+
+        n = snprintf(p, left, "%02X\r\n", csum);
+        if (n < 0 || (size_t)n >= left) return;
+        p    += n;
+        left -= (size_t)n;
+
+        addr += line_len;
+    }
+
+    // ---------- 3) EOF record ----------
+    if (left > 16)
+    {
+        int n = snprintf(p, left, ":00000001FF\r\n");
+        if (n < 0) return;
+        p    += n;
+        left -= (size_t)n;
+    }
+
+    // ---------- 4) Отправляем весь буфер одним CDC_Transmit_FS ----------
+    uint16_t total_len = (uint16_t)(p - hex_out_buf);
+    if (total_len > 0)
+    {
+        // простой вариант: если BUSY – чуть подождать в цикле
+        while (CDC_Transmit_FS((uint8_t*)hex_out_buf, total_len) == USBD_BUSY)
+        {
+            // очень короткий объём данных, риск зависания минимальный;
+            // если что – можно будет заменить на неблокирующий вариант с флагом
+        }
+    }
+}

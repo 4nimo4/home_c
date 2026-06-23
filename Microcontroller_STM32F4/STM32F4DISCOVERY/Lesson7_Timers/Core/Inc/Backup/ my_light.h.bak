@@ -1,0 +1,21 @@
+/*
+ *  my_light.h
+ *
+ *  Created on: Jun 15, 2026
+ *      Author: mikhail
+ * Автомат освещения:
+ *  - LDR на ADC1_IN1 (PA1),
+ *  - порог от потенциометра на ADC1_IN3 (PA3),
+ *  - управляет светодиодом (LD4),
+ *  - шлёт в UART строки "ldr thr led\n" для Arduino Plotter.
+ */
+
+#ifndef INC_MY_LIGHT_H_
+#define INC_MY_LIGHT_H_
+
+#include <stdint.h>
+
+void Light_Init(void);
+void Light_Task(void);
+
+#endif /* INC_MY_LIGHT_H_ */

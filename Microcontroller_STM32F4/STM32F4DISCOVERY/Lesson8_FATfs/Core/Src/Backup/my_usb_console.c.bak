@@ -1,0 +1,94 @@
+/*
+ * my_usb_console.c
+ *
+ *  Created on: Jun 11, 2026
+ *      Author: mikhail
+ */
+
+#include "my_usb_console.h"
+#include "usbd_cdc_if.h"
+#include "intel_hex.h"
+
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+
+static void usb_send_str(const char *s)
+{
+    uint16_t len = (uint16_t)strlen(s);
+    if (!len) return;
+
+    // ВАЖНО: без циклов while/ожиданий.
+    CDC_Transmit_FS((uint8_t*)s, len);
+}
+
+static void usb_send_line(const char *s)
+{
+    usb_send_str(s);
+    usb_send_str("\r\n");
+}
+
+void USBConsole_OnLine(uint8_t *buf, uint16_t len)
+{
+    while (len && (buf[len-1] == '\r' || buf[len-1] == '\n'))
+        buf[--len] = '\0';
+
+    if (!len)
+        return;
+
+    char line[256];
+    if (len >= sizeof(line))
+        len = sizeof(line) - 1;
+    memcpy(line, buf, len);
+    line[len] = '\0';
+
+    char cmd[16] = {0};
+    char addr_str[32] = {0};
+    unsigned int bytes = 0;
+
+    int scanned = sscanf(line, "%15s %31s %u", cmd, addr_str, &bytes);
+
+    if (scanned >= 1 && strcmp(cmd, "get_hex") == 0)
+    {
+    	if (scanned != 3)
+    	{
+    		usb_send_str("ERR: usage: get_hex <addr_hex> <bytes_dec>\r\n");
+    		return;
+    	}
+
+    	uint32_t addr;
+    	if (addr_str[0] == '0' && (addr_str[1] == 'x' || addr_str[1] == 'X'))
+    		addr = (uint32_t)strtoul(addr_str + 2, NULL, 16);
+    	else
+    		addr = (uint32_t)strtoul(addr_str, NULL, 16);
+
+    	if (bytes == 0)
+    	{
+    		usb_send_str("ERR: bytes must be > 0\r\n");
+    		return;
+    	}
+
+    	// на всякий случай ограничимся, чтобы не переполнить буфер
+    	if (bytes > 64)
+    		bytes = 64;
+
+    	IntelHex_SendMemory(addr, bytes);
+    	return;
+    }
+    else if (strcmp(line, "help") == 0)
+    {
+         const char *txt =
+        "Commands:\r\n"
+        "  get_hex <addr_hex> <bytes_dec>\r\n"
+        "    ex: get_hex 8000000 2\r\n";
+
+        usb_send_str(txt);
+        return;
+    }
+    else
+    {
+        usb_send_str("Unknown cmd: ");
+        usb_send_line(line);
+    }
+}
+

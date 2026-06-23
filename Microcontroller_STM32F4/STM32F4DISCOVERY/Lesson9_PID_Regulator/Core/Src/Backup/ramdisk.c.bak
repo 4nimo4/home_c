@@ -1,0 +1,10 @@
+/*
+ * ramdisk.c
+ *
+ *  Created on: Jun 19, 2026
+ *      Author: mikhail
+ */
+
+#include "ramdisk.h"
+
+uint8_t ramdisk[SECTOR_COUNT][SECTOR_SIZE] = {0};

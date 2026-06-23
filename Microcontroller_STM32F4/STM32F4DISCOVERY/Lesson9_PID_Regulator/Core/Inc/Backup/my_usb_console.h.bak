@@ -1,0 +1,16 @@
+/*
+ * my_usb_console.h
+ *
+ *  Created on: Jun 11, 2026
+ *      Author: mikhail
+ */
+
+#ifndef INC_MY_USB_CONSOLE_H_
+#define INC_MY_USB_CONSOLE_H_
+
+#include <stdint.h>
+
+void USBConsole_OnLine(uint8_t *buf, uint16_t len);
+
+
+#endif /* INC_MY_USB_CONSOLE_H_ */
