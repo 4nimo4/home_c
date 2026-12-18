@@ -1,0 +1,36 @@
+# сборка и отладка CubeIDE
+Debug/
+Release/
+build/
+*/build/
+*/*/build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+
+# бэкапы
+*.bak
+Backup/
+
+# IDE
+.settings/
+.cache/
+*.launch
+.mxproject
+
+# сторонние библиотеки (качаются из STM32Cube)
+Drivers/
+Middlewares/
+
+# ESP-IDF
+sdkconfig
+managed_components/
+
+*.log
+
+.clangd
+.vscode/

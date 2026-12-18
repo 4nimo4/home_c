@@ -1,9 +1,0 @@
-#ifndef INTEL_HEX_H
-#define INTEL_HEX_H
-
-#include <stdint.h>
-
-// Сформировать и сразу отправить Intel HEX блок (маленький) по USB
-void IntelHex_SendMemory(uint32_t start_addr, uint32_t size_bytes);
-
-#endif // INTEL_HEX_H
